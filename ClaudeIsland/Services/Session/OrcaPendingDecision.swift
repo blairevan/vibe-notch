@@ -39,7 +39,10 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
             return false
         }
         let output = receipt[header.upperBound...]
-        if output.hasPrefix("item \(number) · Needs you · ") { return true }
+        let itemLine = "item \(number) · Needs you · "
+        if output.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix(itemLine) }) {
+            return true
+        }
 
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: Data(output.utf8)),
             envelope.ok, let result = envelope.result, result.eventId != nil

@@ -211,8 +211,17 @@ final class AntigravityContextLoaderTests: XCTestCase {
         XCTAssertEqual(content.orcaItemNumber, 16)
         XCTAssertEqual(content.response, "NO_REPLY")
 
-        let jsonReceipt = #"Command exited with code 0.\n\nCommand output:\n{\"ok\":true,\"result\":{\"eventId\":\"e80\",\"item\":{\"number\":16,\"status\":\"needs_you\",\"title\":\"Project\"}}}"#
         let previous = try String(contentsOf: fixture.log, encoding: .utf8)
+        let combined = previous.replacingOccurrences(
+            of: #"Command output:\nitem 16 · Needs you · Project"#,
+            with: #"Command output:\nmessageId=msg_109a65334776\r\nitem 16 · Needs you · Project"#
+        )
+        try fixture.write(combined)
+        let combinedResult = await fixture.loader.load(
+            metadata: fixture.metadata(), initialStep: 1, startedAt: .distantPast)
+        XCTAssertEqual(combinedResult.orcaItemNumber, 16)
+
+        let jsonReceipt = #"Command exited with code 0.\n\nCommand output:\n{\"ok\":true,\"result\":{\"eventId\":\"e80\",\"item\":{\"number\":16,\"status\":\"needs_you\",\"title\":\"Project\"}}}"#
         let jsonTurn = previous.replacingOccurrences(
             of: #"Command exited with code 0.\n\nCommand output:\nitem 16 · Needs you · Project"#,
             with: jsonReceipt
