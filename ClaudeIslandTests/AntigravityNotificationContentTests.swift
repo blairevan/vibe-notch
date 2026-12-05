@@ -19,7 +19,12 @@ final class AntigravityNotificationContentTests: XCTestCase {
             session.conversationInfo = ConversationInfo(
                 summary: "Current title", lastMessage: "Current answer",
                 lastMessageRole: "assistant",
-                lastUserMessage: "Current request", clientName: source
+                lastUserMessage: """
+                    [Orca: if you asked your owner a question in this chat that's clearly still unanswered and still matters, put it on an item as Needs you. Add an item if you need one.]
+
+                    Current request
+                    """,
+                clientName: source
             )
             var state = AntigravitySession(conversationId: "test")
             let start = try JSONDecoder().decode(
@@ -38,6 +43,8 @@ final class AntigravityNotificationContentTests: XCTestCase {
             session.phase = .waitingForInput
             await coordinator.processSnapshot([session])
             let text = try XCTUnwrap(messages.first?.text)
+            XCTAssertTrue(text.contains("**本轮任务**\n> [Orca]\n> Current request"))
+            XCTAssertFalse(text.contains("[Orca: if you asked your owner"))
             for expected in [
                 "**项目与会话**", "**主题**", "Current title", "**本轮任务**", "Current request", "**最新结果**",
                 "Current answer", "**执行详情**",
@@ -112,12 +119,14 @@ final class AntigravityNotificationContentTests: XCTestCase {
     }
 
     /// Send a completion for unreplied questions and preserve a verified pending decision.
-    func testOrcaQuestionSilenceRequiresReplyAndNoPendingDecision() async throws {
-        for (replied, pending, expectedTitle) in [
-            (false, false, "Vibe Notch - Task Completed"),
-            (true, false, nil),
-            (true, true, "Vibe Notch - 待确认"),
-        ] as [(Bool, Bool, String?)] {
+    func testOrcaMailSilenceRequiresReplyAndNoPendingDecision() async throws {
+        for (mailType, replied, pending, expectedTitle) in [
+            ("question", false, false, "Vibe Notch - Task Completed"),
+            ("question", true, false, nil),
+            ("worker_done", false, false, "Vibe Notch - Task Completed"),
+            ("worker_done", true, false, nil),
+            ("worker_done", true, true, "Vibe Notch - 待确认"),
+        ] as [(String, Bool, Bool, String?)] {
             var messages: [DingTalkMessage] = []
             let coordinator = DingTalkNotificationCoordinator(
                 credentialStore: ContentTestCredentials(), isEnabled: { true },
@@ -138,7 +147,7 @@ final class AntigravityNotificationContentTests: XCTestCase {
             await coordinator.processSnapshot([session])
 
             state.apply(event: "Stop", metadata: stop)
-            state.orcaQuestionReplied = replied
+            state.orcaMailReplied = replied
             if pending {
                 state.orcaPendingDecision = OrcaPendingDecision(
                     number: 56, botName: "Design", title: "Project", questions: ["Merge?"]
@@ -149,7 +158,7 @@ final class AntigravityNotificationContentTests: XCTestCase {
             session.conversationInfo = ConversationInfo(
                 lastMessage: "NO_REPLY",
                 lastUserMessage: """
-                    ──── From: ORCA_SESSION_ID:A1234567-ABCD-4321-ABCD-0123456789AB (orca_session_id:a1234567-abcd-4321-abcd-0123456789ab) (question) ────
+                    ──── From: ORCA_SESSION_ID:A1234567-ABCD-4321-ABCD-0123456789AB (orca_session_id:a1234567-abcd-4321-abcd-0123456789ab) (\(mailType)) ────
                     Subject: Question
                     """,
                 clientName: "antigravity-cli"

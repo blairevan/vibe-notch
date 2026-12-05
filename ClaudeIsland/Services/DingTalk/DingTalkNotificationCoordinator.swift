@@ -317,7 +317,7 @@ final class DingTalkNotificationCoordinator {
         return false
     }
 
-    /// Suppress silent Orca status turns and questions with a verified reply.
+    /// Suppress silent Orca status turns and mail with a verified reply.
     private func isSilentOrcaCompletion(_ session: SessionState) -> Bool {
         let conversation = session.conversationInfo
         guard conversation.clientName == "antigravity-cli",
@@ -326,17 +326,15 @@ final class DingTalkNotificationCoordinator {
               nonEmpty(conversation.lastMessage) == "NO_REPLY",
               let prompt = nonEmpty(conversation.lastUserMessage) else { return false }
 
+        if session.antigravity?.orcaMailReplied == true { return true }
+
         let sessionID = #"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"#
         let sessionSender = #"orca_session_id:("# + sessionID + #") \(orca_session_id:\1\)"#
         let itemSender = #"orca:items \(orca:items\)"#
         let header = #"\A(?:\[orca:[^\]]*\]\s*)*──── from: "#
         let subject = #" ────\Rsubject: \S"#
         let statusPattern = header + "(?:" + sessionSender + "|" + itemSender + #") \(status\)"# + subject
-        let questionPattern = header + sessionSender + #" \(question\)"# + subject
-        let lowerPrompt = prompt.lowercased()
-        return lowerPrompt.range(of: statusPattern, options: .regularExpression) != nil
-            || (session.antigravity?.orcaQuestionReplied == true
-                && lowerPrompt.range(of: questionPattern, options: .regularExpression) != nil)
+        return prompt.lowercased().range(of: statusPattern, options: .regularExpression) != nil
     }
 
     /// Creates a task-completed message containing rich and safe session metadata.
@@ -524,7 +522,10 @@ final class DingTalkNotificationCoordinator {
         let prompt = nonEmpty(session.conversationInfo.lastUserMessage)
             ?? nonEmpty(session.conversationInfo.firstUserMessage)
             ?? "未提供任务描述"
-        let cleanText = prompt.replacingOccurrences(of: "\r\n", with: "\n")
+        let reminder = #"(?s)\A\[Orca: if you asked your owner a question in this chat that's clearly still unanswered and still matters,.*?Add an item if you need one\.\]\s*"#
+        let displayedPrompt = prompt.replacingOccurrences(of: reminder, with: "[Orca]\n", options: .regularExpression)
+        let cleanText = (nonEmpty(displayedPrompt) ?? "未提供任务描述")
+            .replacingOccurrences(of: "\r\n", with: "\n")
         if cleanText.count <= 300 {
             return formatBlockquote(cleanText)
         } else {

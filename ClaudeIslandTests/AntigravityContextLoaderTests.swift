@@ -154,7 +154,7 @@ final class AntigravityContextLoaderTests: XCTestCase {
     }
 
     /// A question reply must match the incoming message ID and have a successful send receipt.
-    func testOrcaQuestionReplyRequiresMatchingSuccessfulSend() async throws {
+    func testOrcaMailReplyRequiresMatchingSuccessfulSend() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         var metadata = fixture.metadata()
@@ -167,11 +167,19 @@ final class AntigravityContextLoaderTests: XCTestCase {
             """#
         let multiline = "orca orchestration reply " + "\\" + "\n --id msg_abc123 --body-file question.md"
         let encodedCommand = String(decoding: try JSONEncoder().encode(multiline), as: UTF8.self)
-        XCTAssertTrue(OrcaQuestionReply.matches(
+        XCTAssertTrue(OrcaMailReply.matches(
             command: encodedCommand, prompt: "[Reply: orca orchestration reply --id msg_abc123 --body example]"
         ))
         for (text, confirmed) in [
             (turn, true),
+            (turn.replacingOccurrences(
+                of: #"[Reply: orca orchestration reply --id msg_abc123 --body \"...\"]"#,
+                with: "[Agent mail. When you answer agent mail, answer once and only what it asks; use plain sentences.]"
+            ), true),
+            (turn.replacingOccurrences(
+                of: #"[Reply: orca orchestration reply --id msg_abc123 --body \"...\"]"#,
+                with: "A normal user request"
+            ), false),
             (turn.replacingOccurrences(
                 of: #"item 56 · Done · Project\r\nmessageId=msg_def456\r\n"#,
                 with: #"{\"ok\":true,\"result\":{\"messageId\":\"msg_def456\"}}"#), true),
@@ -181,7 +189,7 @@ final class AntigravityContextLoaderTests: XCTestCase {
         ] {
             try fixture.write(text)
             let result = await fixture.loader.load(metadata: metadata, initialStep: 1, startedAt: .distantPast)
-            XCTAssertEqual(result.orcaQuestionReplied, confirmed)
+            XCTAssertEqual(result.orcaMailReplied, confirmed)
             XCTAssertEqual(result.response, "NO_REPLY")
         }
     }

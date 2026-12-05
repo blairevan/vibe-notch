@@ -1,21 +1,29 @@
 import Foundation
 
-/// Correlates an Orca question's reply directive with a successful send in the same turn.
-nonisolated enum OrcaQuestionReply {
-    /// Require a reply command targeting the message ID printed by Orca in the incoming question.
+/// Identifies replies to Orca mail and verifies their send receipts.
+nonisolated enum OrcaMailReply {
+    /// Match the specific message ID when Orca provides one, or the Agent Mail footer when it does not.
     static func matches(command: String, prompt: String?) -> Bool {
-        let directive = #"(?m)^\[Reply: orca orchestration reply --id "#
-        let identifier = #"msg_[a-f0-9]+(?=\s)"#
-        guard let prompt,
-            let match = prompt.range(of: directive + identifier, options: .regularExpression)
-        else { return false }
-        let messageID = prompt[match].dropFirst("[Reply: orca orchestration reply --id ".count)
+        guard let prompt else { return false }
+        let directivePrefix = "[Reply: orca orchestration reply --id "
+        let identifier = #"msg_[a-f0-9]+"#
+        let directive = #"(?m)^\[Reply: orca orchestration reply --id "# + identifier + #"(?=\s)"#
+        let footer =
+            #"(?m)^\[Agent mail\. [^\r\n]*When you answer agent mail, answer once and only what it asks;[^\r\n]*\]\s*\z"#
+        let target: String
+        if let match = prompt.range(of: directive, options: .regularExpression) {
+            target = String(prompt[match].dropFirst(directivePrefix.count))
+        } else {
+            guard prompt.range(of: footer, options: .regularExpression) != nil else { return false }
+            target = identifier
+        }
+
         let decodedCommand =
             (try? JSONDecoder().decode(String.self, from: Data(command.utf8))) ?? command
         let command = decodedCommand.replacingOccurrences(
             of: #"\\+\r?\n"#, with: " ", options: .regularExpression)
         return command.range(
-            of: #"\borchestration\s+reply\s+--id\s+"# + messageID + #"(?=\s|$)"#,
+            of: #"\borchestration\s+reply\s+--id\s+"# + target + #"(?=\s|$)"#,
             options: .regularExpression) != nil
     }
 
