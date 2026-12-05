@@ -168,7 +168,7 @@ final class DingTalkNotificationCoordinator {
                 fh.seekToEndOfFile(); fh.write(d); fh.closeFile()
             }
 
-            if isCompletion && (session.antigravity?.orcaPendingDecision != nil || !isSilentOrcaStatusCompletion(session)) {
+            if isCompletion && (session.antigravity?.orcaPendingDecision != nil || !isSilentOrcaCompletion(session)) {
                 inFlightCompletions[session.sessionId] = fingerprint
                 Self.logger.info("[DingTalk Debug] SENDING task completed notification for \(session.sessionId.prefix(8), privacy: .public)")
                 messages.append(Delivery(message: taskCompletedMessage(for: session), sessionId: session.sessionId, fingerprint: fingerprint, permissionId: nil, questionId: nil))
@@ -317,8 +317,8 @@ final class DingTalkNotificationCoordinator {
         return false
     }
 
-    /// Identify a successful agy turn that silently handled an Orca Agent Mail status message.
-    private func isSilentOrcaStatusCompletion(_ session: SessionState) -> Bool {
+    /// Suppress silent Orca status turns and questions with a verified reply.
+    private func isSilentOrcaCompletion(_ session: SessionState) -> Bool {
         let conversation = session.conversationInfo
         guard conversation.clientName == "antigravity-cli",
               session.antigravity?.outcome == .completed,
@@ -329,9 +329,14 @@ final class DingTalkNotificationCoordinator {
         let sessionID = #"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"#
         let sessionSender = #"orca_session_id:("# + sessionID + #") \(orca_session_id:\1\)"#
         let itemSender = #"orca:items \(orca:items\)"#
-        let header = #"\A(?:\[orca:[^\]]*\]\s*)*──── from: (?:"# + sessionSender + "|" + itemSender
-            + #") \(status\) ────\Rsubject: \S"#
-        return prompt.lowercased().range(of: header, options: .regularExpression) != nil
+        let header = #"\A(?:\[orca:[^\]]*\]\s*)*──── from: "#
+        let subject = #" ────\Rsubject: \S"#
+        let statusPattern = header + "(?:" + sessionSender + "|" + itemSender + #") \(status\)"# + subject
+        let questionPattern = header + sessionSender + #" \(question\)"# + subject
+        let lowerPrompt = prompt.lowercased()
+        return lowerPrompt.range(of: statusPattern, options: .regularExpression) != nil
+            || (session.antigravity?.orcaQuestionReplied == true
+                && lowerPrompt.range(of: questionPattern, options: .regularExpression) != nil)
     }
 
     /// Creates a task-completed message containing rich and safe session metadata.

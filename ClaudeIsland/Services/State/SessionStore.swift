@@ -349,6 +349,7 @@ actor SessionStore {
         current.conversationInfo.lastMessageRole = content.response == nil ? nil : "assistant"
         current.conversationInfo.lastErrorMessage = state.outcome == .failed ? (Self.nonEmpty(content.error) ?? "执行异常中断（未提供错误详情）") : nil
         current.antigravity?.orcaPendingDecision = pendingDecision
+        current.antigravity?.orcaQuestionReplied = content.orcaQuestionReplied && content.orcaItemNumber == nil
         current.antigravity?.isLoadingNotification = false
         current.phase = .waitingForInput
         sessions[event.sessionId] = current
