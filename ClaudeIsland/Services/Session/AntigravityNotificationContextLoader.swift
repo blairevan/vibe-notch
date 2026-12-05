@@ -8,7 +8,7 @@ nonisolated struct AntigravityNotificationContent: Sendable {
     var response: String?
     var error: String?
     var orcaItemNumber: Int?
-    var orcaQuestionReplied = false
+    var orcaMailReplied = false
     var isSubagent = false
 }
 
@@ -73,7 +73,7 @@ actor AntigravityNotificationContextLoader {
                 }
                 result.response = extracted.response
                 result.orcaItemNumber = extracted.orcaItemNumber
-                result.orcaQuestionReplied = extracted.orcaQuestionReplied
+                result.orcaMailReplied = extracted.orcaMailReplied
             }
             if result.response != nil { return result }
             if attempt < 3 {
@@ -164,7 +164,7 @@ actor AntigravityNotificationContextLoader {
     /// Select the final non-tool assistant step and resolved user prompt for this invocation.
     private static func extractTurn(
         in data: Data, prompt: String?, initialStep: Int?, startedAt: Date
-    ) -> (prompt: String?, response: String?, orcaItemNumber: Int?, orcaQuestionReplied: Bool) {
+    ) -> (prompt: String?, response: String?, orcaItemNumber: Int?, orcaMailReplied: Bool) {
         let decoder = JSONDecoder()
         var matchedUser = false
         var resolvedPrompt = prompt
@@ -219,7 +219,7 @@ actor AntigravityNotificationContextLoader {
                     confirmedOrcaItem = item
                     requestedOrcaItem = nil
                 }
-                if requestedOrcaReply, OrcaQuestionReply.confirmsSend(in: receipt) {
+                if requestedOrcaReply, OrcaMailReply.confirmsSend(in: receipt) {
                     confirmedOrcaReply = true
                     requestedOrcaReply = false
                 }
@@ -233,7 +233,7 @@ actor AntigravityNotificationContextLoader {
             let commands = step.toolCalls?.filter { $0.name == "run_command" } ?? []
             if commands.count == 1, let command = commands.first?.args?.commandLine {
                 requestedOrcaItem = OrcaPendingDecision.requestedItem(in: command)
-                requestedOrcaReply = OrcaQuestionReply.matches(
+                requestedOrcaReply = OrcaMailReply.matches(
                     command: command, prompt: resolvedPrompt)
             }
             if step.toolCalls?.isEmpty != false {
