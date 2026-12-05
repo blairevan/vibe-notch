@@ -68,6 +68,7 @@ nonisolated struct AntigravitySession: Equatable, Sendable {
     var completionID: String?
     var isSubagent = false
     var initialStep: Int?
+    var orcaPendingDecision: OrcaPendingDecision?
     var isLoadingNotification = false
     var isWaitingForUserInput = false
     var pendingQuestionID: String?
@@ -90,6 +91,7 @@ nonisolated struct AntigravitySession: Equatable, Sendable {
             if !isActive {
                 generation += 1
                 outcome = nil
+                orcaPendingDecision = nil
                 completionID = nil
                 pendingQuestionID = nil
                 isActive = true
@@ -101,6 +103,7 @@ nonisolated struct AntigravitySession: Equatable, Sendable {
             if !isActive {
                 generation += 1
                 outcome = nil
+                orcaPendingDecision = nil
                 completionID = nil
                 isActive = true
             }

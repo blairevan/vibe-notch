@@ -98,6 +98,89 @@ final class AntigravityNotificationContentTests: XCTestCase {
         }
     }
 
+    /// Pending decisions use Orca's current status, actor and structured questions.
+    func testOrcaDecisionRequiresCurrentNeedsYouTransition() throws {
+        let json = """
+            {"ok":true,"result":{"item":{"number":53,"status":"needs_you","title":"P0",
+            "owner":{"botId":"4dbde965-e261-4c48-8efc-fab8df9e8a60","name":"SeaDevOps"}},
+            "events":[{"kind":"commented","at":2000,
+              "actor":{"botId":"4dbde965-e261-4c48-8efc-fab8df9e8a60","chatId":"home"},
+              "data":{"ask":{"questions":[{"prompt":"现在合并 PR #1 吗？"}]}}},
+              {"kind":"status","at":2000,
+               "actor":{"botId":"4dbde965-e261-4c48-8efc-fab8df9e8a60","chatId":"home"},
+               "data":{"to":"needs_you"}}]}}
+            """
+        let startedAt = Date(timeIntervalSince1970: 1)
+        let endedAt = Date(timeIntervalSince1970: 3)
+        let decision = try XCTUnwrap(
+            OrcaPendingDecision.decode(json, itemNumber: 53, startedAt: startedAt, endedAt: endedAt)
+        )
+        XCTAssertEqual(decision.source, "Orca · SeaDevOps · 待办 #53")
+        XCTAssertEqual(decision.title, "P0")
+        XCTAssertEqual(decision.questions, ["现在合并 PR #1 吗？"])
+        let unverifiedBot = json.replacingOccurrences(
+            of: "4dbde965-e261-4c48-8efc-fab8df9e8a60", with: "unknown")
+        XCTAssertEqual(
+            OrcaPendingDecision.decode(
+                unverifiedBot, itemNumber: 53, startedAt: startedAt, endedAt: endedAt)?.source,
+            "Orca · 待办 #53"
+        )
+        XCTAssertNil(
+            OrcaPendingDecision.decode(json, itemNumber: 54, startedAt: startedAt, endedAt: endedAt)
+        )
+        XCTAssertNil(
+            OrcaPendingDecision.decode(json, itemNumber: 53, startedAt: endedAt, endedAt: endedAt))
+        let answered = json.replacingOccurrences(
+            of: #""status":"needs_you""#, with: #""status":"in_progress""#)
+        XCTAssertNil(
+            OrcaPendingDecision.decode(
+                answered, itemNumber: 53, startedAt: startedAt, endedAt: endedAt))
+        XCTAssertEqual(OrcaPendingDecision.itemNumber(in: "[Orca: Item 53 is In progress]"), 53)
+        XCTAssertNil(OrcaPendingDecision.itemNumber(in: "讨论 [Orca: Item 53]"))
+    }
+
+    /// Renders pending questions independently of the truncated assistant response.
+    func testOrcaPendingDecisionCardIncludesSourceAndQuestion() async throws {
+        var messages: [DingTalkMessage] = []
+        let coordinator = DingTalkNotificationCoordinator(
+            credentialStore: ContentTestCredentials(), isEnabled: { true },
+            send: { message, _ in messages.append(message) }
+        )
+        let start = AntigravityHookMetadata(
+            conversationId: "test", executionNum: nil, invocationNum: nil, fullyIdle: nil,
+            terminationReason: nil, hasError: false, isSubagent: false
+        )
+        let stop = AntigravityHookMetadata(
+            conversationId: "test", executionNum: nil, invocationNum: nil, fullyIdle: true,
+            terminationReason: "NO_TOOL_CALL", hasError: false, isSubagent: false
+        )
+        var session = SessionState(
+            sessionId: "antigravity-cli:test", cwd: "/workspace/pm", phase: .processing)
+        var state = AntigravitySession(conversationId: "test")
+        state.apply(event: "PreInvocation", metadata: start)
+        session.antigravity = state
+        await coordinator.processSnapshot([session])
+
+        state.apply(event: "Stop", metadata: stop)
+        state.orcaPendingDecision = OrcaPendingDecision(
+            number: 53, botName: "SeaDevOps", title: "P0", questions: ["现在合并 PR #1 吗？"]
+        )
+        session.antigravity = state
+        session.phase = .waitingForInput
+        session.conversationInfo = ConversationInfo(
+            lastMessage: String(repeating: "结果", count: 220), clientName: "antigravity-cli"
+        )
+        await coordinator.processSnapshot([session])
+        await coordinator.processSnapshot([session])
+
+        XCTAssertEqual(messages.map(\.title), ["Vibe Notch - 待确认"])
+        let card = try XCTUnwrap(messages.first?.text)
+        XCTAssertTrue(card.contains("**来源**：Orca · SeaDevOps · 待办 #53"))
+        XCTAssertTrue(card.contains("**状态**：⏳ 待确认"))
+        XCTAssertTrue(card.contains("**待确认**\n- 现在合并 PR #1 吗？"))
+        XCTAssertFalse(card.contains("执行完成"))
+    }
+
     /// Whitespace-only summary and prompt strings must fall back to non-empty fields rather than rendering blank lines.
     func testWhitespaceSummaryAndPromptFallbackCleanly() async throws {
         var messages: [DingTalkMessage] = []
