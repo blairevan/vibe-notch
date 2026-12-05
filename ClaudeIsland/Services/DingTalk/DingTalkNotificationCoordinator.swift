@@ -168,7 +168,7 @@ final class DingTalkNotificationCoordinator {
                 fh.seekToEndOfFile(); fh.write(d); fh.closeFile()
             }
 
-            if isCompletion {
+            if isCompletion && !isSilentOrcaStatusCompletion(session) {
                 inFlightCompletions[session.sessionId] = fingerprint
                 Self.logger.info("[DingTalk Debug] SENDING task completed notification for \(session.sessionId.prefix(8), privacy: .public)")
                 messages.append(Delivery(message: taskCompletedMessage(for: session), sessionId: session.sessionId, fingerprint: fingerprint, permissionId: nil, questionId: nil))
@@ -315,6 +315,21 @@ final class DingTalkNotificationCoordinator {
             }
         }
         return false
+    }
+
+    /// Identify a successful agy turn that silently handled an Orca Agent Mail status message.
+    private func isSilentOrcaStatusCompletion(_ session: SessionState) -> Bool {
+        let conversation = session.conversationInfo
+        guard conversation.clientName == "antigravity-cli",
+              session.antigravity?.outcome == .completed,
+              nonEmpty(conversation.lastErrorMessage) == nil,
+              nonEmpty(conversation.lastMessage) == "NO_REPLY",
+              let prompt = nonEmpty(conversation.lastUserMessage) else { return false }
+
+        let sessionID = #"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"#
+        let header = #"\A──── from: orca_session_id:("# + sessionID
+            + #") \(orca_session_id:\1\) \(status\) ────\Rsubject: \S"#
+        return prompt.lowercased().range(of: header, options: .regularExpression) != nil
     }
 
     /// Creates a task-completed message containing rich and safe session metadata.

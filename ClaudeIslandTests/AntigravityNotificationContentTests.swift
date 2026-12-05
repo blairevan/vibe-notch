@@ -47,6 +47,57 @@ final class AntigravityNotificationContentTests: XCTestCase {
         }
     }
 
+    /// Suppress silent Orca status turns while preserving other completion and error notifications.
+    func testOrcaStatusCompletionSilencesOnlyExactNoReply() async throws {
+        let statusMail = """
+            ──── From: ORCA_SESSION_ID:A1234567-ABCD-4321-ABCD-0123456789AB (orca_session_id:a1234567-abcd-4321-abcd-0123456789ab) (status) ────
+            Subject: Re: Design QA Round 2
+            Design QA passed.
+
+            [When you answer agent mail, answer once and only what it asks.]
+            """
+        let cases: [(name: String, prompt: String?, response: String, hasError: Bool, expectedTitle: String?)] = [
+            ("silent status", statusMail, " NO_REPLY\n", false, nil),
+            ("normal request", "Return NO_REPLY as a fixture", "NO_REPLY", false, "Vibe Notch - Task Completed"),
+            ("historical mail", nil, "NO_REPLY", false, "Vibe Notch - Task Completed"),
+            ("status with reply", statusMail, "NO_REPLY was recorded", false, "Vibe Notch - Task Completed"),
+            ("mail request", statusMail.replacingOccurrences(of: "(status)", with: "(request)"), "NO_REPLY", false, "Vibe Notch - Task Completed"),
+            ("failed status", statusMail, "NO_REPLY", true, "Vibe Notch - Task Error"),
+        ]
+        for item in cases {
+            var notifications: [DingTalkMessage] = []
+            let coordinator = DingTalkNotificationCoordinator(
+                credentialStore: ContentTestCredentials(), isEnabled: { true },
+                send: { message, _ in notifications.append(message) }
+            )
+            let start = AntigravityHookMetadata(
+                conversationId: "test", executionNum: nil, invocationNum: nil, fullyIdle: nil,
+                terminationReason: nil, hasError: false, isSubagent: false
+            )
+            let stop = AntigravityHookMetadata(
+                conversationId: "test", executionNum: nil, invocationNum: nil, fullyIdle: true,
+                terminationReason: "NO_TOOL_CALL",
+                hasError: item.hasError, isSubagent: false
+            )
+            var state = AntigravitySession(conversationId: "test")
+            state.apply(event: "PreInvocation", metadata: start)
+            var session = SessionState(sessionId: "antigravity-cli:test", cwd: "/workspace/pm", phase: .processing)
+            session.antigravity = state
+            await coordinator.processSnapshot([session])
+
+            state.apply(event: "Stop", metadata: stop)
+            session.antigravity = state
+            session.phase = .waitingForInput
+            session.conversationInfo = ConversationInfo(
+                lastMessage: item.response, lastMessageRole: "assistant",
+                firstUserMessage: statusMail, lastUserMessage: item.prompt, clientName: "antigravity-cli"
+            )
+            await coordinator.processSnapshot([session])
+            await coordinator.processSnapshot([session])
+            XCTAssertEqual(notifications.map(\.title), item.expectedTitle.map { [$0] } ?? [], item.name)
+        }
+    }
+
     /// Whitespace-only summary and prompt strings must fall back to non-empty fields rather than rendering blank lines.
     func testWhitespaceSummaryAndPromptFallbackCleanly() async throws {
         var messages: [DingTalkMessage] = []
