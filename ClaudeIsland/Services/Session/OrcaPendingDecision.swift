@@ -49,15 +49,40 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
 
     /// Queries the installed Orca CLI without changing the item or routing to a paired host.
     static func resolve(itemNumber number: Int, startedAt: Date, endedAt: Date) async -> Self? {
-        let output = await Task.detached(priority: .utility) {
-            readItem(number)
+        await Task.detached(priority: .utility) {
+            lookup(itemNumber: number, startedAt: startedAt, endedAt: endedAt, read: readItem)
         }.value
-        guard let output else { return nil }
-        return decode(output, itemNumber: number, startedAt: startedAt, endedAt: endedAt)
+    }
+
+    /// Follow Orca's event pages, starting near the current question when the first page is stale.
+    static func lookup(
+        itemNumber: Int, startedAt: Date, endedAt: Date,
+        read: (Int, String?) -> String?
+    ) -> Self? {
+        var cursor: String?
+        var seenCursors: Set<String> = []
+        let deadline = Date().addingTimeInterval(4)
+        repeat {
+            guard let output = read(itemNumber, cursor),
+                let result = pendingResult(output, itemNumber: itemNumber),
+                let events = result.events
+            else { return nil }
+
+            guard let latest = result.item.lastEventId, events.last?.id != latest else {
+                return decision(from: result, startedAt: startedAt, endedAt: endedAt)
+            }
+            let questionCursor = result.item.question?.eventId
+            let next =
+                cursor == nil && questionCursor != latest
+                ? questionCursor ?? events.last?.id : events.last?.id
+            guard let next, seenCursors.insert(next).inserted else { return nil }
+            cursor = next
+        } while Date() < deadline
+        return nil
     }
 
     /// Runs the read-only command off the UI thread with bounded time and output.
-    private static func readItem(_ number: Int) -> String? {
+    private static func readItem(_ number: Int, after cursor: String?) -> String? {
         let path = "/Applications/Orca.app/Contents/Resources/bin/orca"
         guard FileManager.default.isExecutableFile(atPath: path) else { return nil }
         let process = Process()
@@ -66,6 +91,7 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         process.arguments = [
             "bot", "item", "show", String(number), "--environment", "local", "--json",
         ]
+        if let cursor { process.arguments?.append(contentsOf: ["--after", cursor]) }
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         let timeout = DispatchWorkItem {
@@ -93,34 +119,51 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         }
     }
 
-    /// Accepts a still-pending Orca status transition that occurred during this invocation.
+    /// Accepts a still-pending Orca status transition on a complete event page.
     static func decode(_ output: String, itemNumber: Int, startedAt: Date, endedAt: Date) -> Self? {
+        guard let result = pendingResult(output, itemNumber: itemNumber),
+            result.item.lastEventId == nil || result.events?.last?.id == result.item.lastEventId
+        else { return nil }
+        return decision(from: result, startedAt: startedAt, endedAt: endedAt)
+    }
+
+    /// Verify the identity and live status returned by Orca before processing events.
+    private static func pendingResult(_ output: String, itemNumber: Int) -> Envelope.Result? {
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: Data(output.utf8)),
-            envelope.ok,
-            let result = envelope.result,
-            result.item.number == itemNumber,
-            result.item.status == "needs_you",
-            let events = result.events,
+            envelope.ok, let result = envelope.result,
+            result.item.number == itemNumber, result.item.status == "needs_you"
+        else { return nil }
+        return result
+    }
+
+    /// Require the latest status transition to belong to this agent turn.
+    private static func decision(from result: Envelope.Result, startedAt: Date, endedAt: Date)
+        -> Self?
+    {
+        guard let events = result.events,
             let transition = events.last(where: { $0.kind == "status" }),
             transition.data.to == "needs_you",
             (startedAt...max(startedAt, endedAt)).contains(
                 Date(timeIntervalSince1970: transition.at / 1000))
         else { return nil }
 
-        let questions =
+        let loggedQuestions =
             events
             .filter {
                 $0.kind == "commented" && $0.at == transition.at && $0.actor == transition.actor
             }
             .flatMap { $0.data.ask?.questions ?? [] }
-            .map { $0.prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .map(\.prompt)
+        let questions = (result.item.question?.decisions?.map(\.question) ?? loggedQuestions)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         let owner = result.item.owner
         let botName = transition.actor?.botId.flatMap { botID in
             UUID(uuidString: botID) != nil && owner?.botId == botID ? owner?.name : nil
         }
         return Self(
-            number: itemNumber, botName: botName, title: result.item.title, questions: questions)
+            number: result.item.number, botName: botName, title: result.item.title,
+            questions: questions)
     }
 
     /// The shared fields from Orca's item lookup and mutation responses.
@@ -141,6 +184,17 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         let status: String
         let title: String
         let owner: Owner?
+        let lastEventId: String?
+        let question: Question?
+
+        struct Question: Decodable {
+            let eventId: String?
+            let decisions: [Decision]?
+
+            struct Decision: Decodable {
+                let question: String
+            }
+        }
 
         struct Owner: Decodable {
             let botId: String?
@@ -150,6 +204,7 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
 
     /// A recorded status change or comment with structured questions.
     private struct Event: Decodable {
+        let id: String?
         let kind: String
         let at: Double
         let actor: Actor?

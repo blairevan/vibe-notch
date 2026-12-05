@@ -209,6 +209,40 @@ final class AntigravityNotificationContentTests: XCTestCase {
         XCTAssertNil(OrcaPendingDecision.itemNumber(in: "讨论 [Orca: Item 53]"))
     }
 
+    /// A long-lived item may return only old events until its current question is used as the cursor.
+    func testOrcaDecisionReadsCurrentQuestionAfterOldEventPage() throws {
+        let item = """
+            {"number":16,"status":"needs_you","title":"P0","lastEventId":"e656",
+             "owner":{"botId":"4dbde965-e261-4c48-8efc-fab8df9e8a60","name":"SeaPM"},
+             "question":{"eventId":"e655","decisions":[{"question":"下一步如何推进？"}]}}
+            """
+        let oldPage = """
+            {"ok":true,"result":{"item":\(item),
+            "events":[{"id":"e298","kind":"status","at":1000,"data":{"to":"waiting"}}]}}
+            """
+        let currentPage = """
+            {"ok":true,"result":{"item":\(item),
+            "events":[{"id":"e656","kind":"status","at":2000,
+            "actor":{"botId":"4dbde965-e261-4c48-8efc-fab8df9e8a60"},"data":{"to":"needs_you"}}]}}
+            """
+        var cursors: [String?] = []
+        let decision = OrcaPendingDecision.lookup(
+            itemNumber: 16, startedAt: Date(timeIntervalSince1970: 1.5),
+            endedAt: Date(timeIntervalSince1970: 3)
+        ) { number, after in
+            XCTAssertEqual(number, 16)
+            cursors.append(after)
+            switch after {
+            case nil: return oldPage
+            case "e655": return currentPage
+            default: return nil
+            }
+        }
+        XCTAssertEqual(cursors, [nil, "e655"])
+        XCTAssertEqual(decision?.source, "Orca · SeaPM · 待办 #16")
+        XCTAssertEqual(decision?.questions, ["下一步如何推进？"])
+    }
+
     /// Renders pending questions independently of the truncated assistant response.
     func testOrcaPendingDecisionCardIncludesSourceAndQuestion() async throws {
         var messages: [DingTalkMessage] = []
