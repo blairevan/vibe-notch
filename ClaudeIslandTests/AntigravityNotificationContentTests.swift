@@ -111,6 +111,54 @@ final class AntigravityNotificationContentTests: XCTestCase {
         }
     }
 
+    /// Send a completion for unreplied questions and preserve a verified pending decision.
+    func testOrcaQuestionSilenceRequiresReplyAndNoPendingDecision() async throws {
+        for (replied, pending, expectedTitle) in [
+            (false, false, "Vibe Notch - Task Completed"),
+            (true, false, nil),
+            (true, true, "Vibe Notch - 待确认"),
+        ] as [(Bool, Bool, String?)] {
+            var messages: [DingTalkMessage] = []
+            let coordinator = DingTalkNotificationCoordinator(
+                credentialStore: ContentTestCredentials(), isEnabled: { true },
+                send: { message, _ in messages.append(message) }
+            )
+            let start = AntigravityHookMetadata(
+                conversationId: "test", executionNum: nil, invocationNum: nil, fullyIdle: nil,
+                terminationReason: nil, hasError: false, isSubagent: false
+            )
+            let stop = AntigravityHookMetadata(
+                conversationId: "test", executionNum: nil, invocationNum: nil, fullyIdle: true,
+                terminationReason: "NO_TOOL_CALL", hasError: false, isSubagent: false
+            )
+            var state = AntigravitySession(conversationId: "test")
+            state.apply(event: "PreInvocation", metadata: start)
+            var session = SessionState(sessionId: "antigravity-cli:test", cwd: "/workspace/project", phase: .processing)
+            session.antigravity = state
+            await coordinator.processSnapshot([session])
+
+            state.apply(event: "Stop", metadata: stop)
+            state.orcaQuestionReplied = replied
+            if pending {
+                state.orcaPendingDecision = OrcaPendingDecision(
+                    number: 56, botName: "Design", title: "Project", questions: ["Merge?"]
+                )
+            }
+            session.antigravity = state
+            session.phase = .waitingForInput
+            session.conversationInfo = ConversationInfo(
+                lastMessage: "NO_REPLY",
+                lastUserMessage: """
+                    ──── From: ORCA_SESSION_ID:A1234567-ABCD-4321-ABCD-0123456789AB (orca_session_id:a1234567-abcd-4321-abcd-0123456789ab) (question) ────
+                    Subject: Question
+                    """,
+                clientName: "antigravity-cli"
+            )
+            await coordinator.processSnapshot([session])
+            XCTAssertEqual(messages.map(\.title), expectedTitle.map { [$0] } ?? [])
+        }
+    }
+
     /// Pending decisions use Orca's current status, actor and structured questions.
     func testOrcaDecisionRequiresCurrentNeedsYouTransition() throws {
         let json = """
