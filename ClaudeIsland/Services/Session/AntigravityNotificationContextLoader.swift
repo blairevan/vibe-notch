@@ -7,6 +7,7 @@ nonisolated struct AntigravityNotificationContent: Sendable {
     var prompt: String?
     var response: String?
     var error: String?
+    var orcaItemNumber: Int?
     var isSubagent = false
 }
 
@@ -70,6 +71,7 @@ actor AntigravityNotificationContextLoader {
                     result.prompt = matchedPrompt
                 }
                 result.response = extracted.response
+                result.orcaItemNumber = extracted.orcaItemNumber
             }
             if result.response != nil { return result }
             if attempt < 3 {
@@ -160,16 +162,18 @@ actor AntigravityNotificationContextLoader {
     /// Select the final non-tool assistant step and resolved user prompt for this invocation.
     private static func extractTurn(
         in data: Data, prompt: String?, initialStep: Int?, startedAt: Date
-    ) -> (prompt: String?, response: String?) {
+    ) -> (prompt: String?, response: String?, orcaItemNumber: Int?) {
         let decoder = JSONDecoder()
         var matchedUser = false
         var resolvedPrompt = prompt
         var answer: String?
+        var requestedOrcaItem: Int?
+        var confirmedOrcaItem: Int?
         let rows = data.split(separator: 10)
         for (index, row) in rows.enumerated() {
             guard let step = try? decoder.decode(Step.self, from: Data(row)) else {
                 // An unfinished final row may supersede an earlier visible response.
-                if index == rows.count - 1 { return (resolvedPrompt, nil) }
+                if index == rows.count - 1 { return (resolvedPrompt, nil, nil) }
                 continue
             }
             if step.type == "USER_INPUT" {
@@ -183,9 +187,11 @@ actor AntigravityNotificationContextLoader {
                     matchedUser = false
                 }
                 answer = nil
+                requestedOrcaItem = nil
+                confirmedOrcaItem = nil
+                continue
             }
-            guard step.type == "PLANNER_RESPONSE" else { continue }
-            answer = nil
+            guard step.type == "PLANNER_RESPONSE" || step.type == "GENERIC" else { continue }
             let isCurrent: Bool
             if let initialStep {
                 isCurrent = step.stepIndex >= initialStep
@@ -197,13 +203,28 @@ actor AntigravityNotificationContextLoader {
             } else {
                 isCurrent = false
             }
-            if matchedUser, isCurrent, step.toolCalls?.isEmpty != false,
-                let content = nonEmpty(step.content)
-            {
-                answer = content
+            if step.type == "GENERIC" {
+                if matchedUser, isCurrent, step.source == "MODEL", let item = requestedOrcaItem,
+                    let receipt = step.content, OrcaPendingDecision.confirmsItem(item, in: receipt)
+                {
+                    confirmedOrcaItem = item
+                    requestedOrcaItem = nil
+                }
+                continue
+            }
+
+            answer = nil
+            requestedOrcaItem = nil
+            guard matchedUser, isCurrent else { continue }
+            let commands = step.toolCalls?.filter { $0.name == "run_command" } ?? []
+            if commands.count == 1, let command = commands.first?.args?.commandLine {
+                requestedOrcaItem = OrcaPendingDecision.requestedItem(in: command)
+            }
+            if step.toolCalls?.isEmpty != false {
+                answer = nonEmpty(step.content)
             }
         }
-        return (resolvedPrompt, answer)
+        return (resolvedPrompt, answer, answer == nil ? nil : confirmedOrcaItem)
     }
 
     /// Return a trimmed string when non-empty, treating whitespace-only text as nil.
@@ -282,21 +303,44 @@ actor AntigravityNotificationContextLoader {
         return nonEmpty(String(cString: raw))
     }
 
-    /// Decode only visible message fields, ignoring thinking, arguments, and tool results.
+    /// Decode visible messages and command metadata needed to confirm Orca item updates.
     private struct Step: Decodable {
         let type: String
+        let source: String?
         let stepIndex: Int
         let content: String?
         let createdAt: String?
         let toolCalls: [ToolCall]?
         enum CodingKeys: String, CodingKey {
-            case type, content
+            case type, source, content
             case stepIndex = "step_index"
             case createdAt = "created_at"
             case toolCalls = "tool_calls"
         }
     }
 
-    /// Deliberately ignore the contents of tool calls.
-    private struct ToolCall: Decodable {}
+    /// Decode only the command line for Orca receipt correlation.
+    private struct ToolCall: Decodable {
+        let name: String?
+        let args: Arguments?
+
+        /// Avoid requiring a fixed arguments shape for unrelated tools.
+        init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            name = try? fields.decode(String.self, forKey: .name)
+            args = name == "run_command" ? try? fields.decode(Arguments.self, forKey: .args) : nil
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, args
+        }
+
+        struct Arguments: Decodable {
+            let commandLine: String?
+
+            enum CodingKeys: String, CodingKey {
+                case commandLine = "CommandLine"
+            }
+        }
+    }
 }

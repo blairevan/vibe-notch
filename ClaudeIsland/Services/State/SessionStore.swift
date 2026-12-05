@@ -317,9 +317,10 @@ actor SessionStore {
         )
         let pendingDecision: OrcaPendingDecision?
         if source == .cli, state.outcome == .completed, !content.isSubagent,
-           content.response != nil, let startedAt = session.turnStartTime {
+           content.response != nil, let startedAt = session.turnStartTime,
+           let itemNumber = content.orcaItemNumber ?? OrcaPendingDecision.itemNumber(in: content.prompt) {
             pendingDecision = await OrcaPendingDecision.resolve(
-                prompt: content.prompt, startedAt: startedAt, endedAt: session.lastActivity
+                itemNumber: itemNumber, startedAt: startedAt, endedAt: session.lastActivity
             )
         } else {
             pendingDecision = nil

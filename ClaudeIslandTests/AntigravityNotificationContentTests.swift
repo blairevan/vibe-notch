@@ -56,8 +56,21 @@ final class AntigravityNotificationContentTests: XCTestCase {
 
             [When you answer agent mail, answer once and only what it asks.]
             """
+        let itemStatusMail = """
+            ──── From: ORCA:ITEMS (orca:items) (status) ────
+            Subject: Your owner commented (item 16 "P0")
+            Your owner changed item 16.
+            """
         let cases: [(name: String, prompt: String?, response: String, hasError: Bool, expectedTitle: String?)] = [
             ("silent status", statusMail, " NO_REPLY\n", false, nil),
+            ("silent item update", itemStatusMail, "NO_REPLY", false, nil),
+            ("prefixed item update", "[Orca: Item 16 is In progress]" + itemStatusMail, "NO_REPLY", false, nil),
+            ("prefixed session update", "[Orca: Review open decisions]\n[Orca: Item 16 is In progress]" + statusMail,
+             "NO_REPLY", false, nil),
+            ("quoted status", "Please review this example:\n" + itemStatusMail, "NO_REPLY", false,
+             "Vibe Notch - Task Completed"),
+            ("item with reply", itemStatusMail, "收到，我会处理", false, "Vibe Notch - Task Completed"),
+            ("failed item update", itemStatusMail, "NO_REPLY", true, "Vibe Notch - Task Error"),
             ("normal request", "Return NO_REPLY as a fixture", "NO_REPLY", false, "Vibe Notch - Task Completed"),
             ("historical mail", nil, "NO_REPLY", false, "Vibe Notch - Task Completed"),
             ("status with reply", statusMail, "NO_REPLY was recorded", false, "Vibe Notch - Task Completed"),

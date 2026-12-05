@@ -327,8 +327,10 @@ final class DingTalkNotificationCoordinator {
               let prompt = nonEmpty(conversation.lastUserMessage) else { return false }
 
         let sessionID = #"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"#
-        let header = #"\A──── from: orca_session_id:("# + sessionID
-            + #") \(orca_session_id:\1\) \(status\) ────\Rsubject: \S"#
+        let sessionSender = #"orca_session_id:("# + sessionID + #") \(orca_session_id:\1\)"#
+        let itemSender = #"orca:items \(orca:items\)"#
+        let header = #"\A(?:\[orca:[^\]]*\]\s*)*──── from: (?:"# + sessionSender + "|" + itemSender
+            + #") \(status\) ────\Rsubject: \S"#
         return prompt.lowercased().range(of: header, options: .regularExpression) != nil
     }
 

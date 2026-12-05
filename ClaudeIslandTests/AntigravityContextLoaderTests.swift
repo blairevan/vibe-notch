@@ -153,6 +153,47 @@ final class AntigravityContextLoaderTests: XCTestCase {
         XCTAssertNil(stale.response)
     }
 
+    /// Requires a matching successful Orca mutation in the current turn.
+    func testPendingOrcaItemUsesCurrentSuccessfulReceipt() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.write(
+            #"""
+            {"type":"USER_INPUT","step_index":0,"content":"same"}
+            {"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"name":"run_command","args":{"CommandLine":"orca bot item set 16 --status needs-you --ask 'Merge now?'"}}]}
+            {"type":"GENERIC","source":"MODEL","step_index":2,"content":"Command exited with code 0.\n\nCommand output:\nitem 16 · Needs you · Project"}
+            {"type":"PLANNER_RESPONSE","step_index":3,"content":"NO_REPLY"}
+            """#
+        )
+        let content = await fixture.loader.load(
+            metadata: fixture.metadata(), initialStep: 1, startedAt: .distantPast)
+        XCTAssertEqual(content.orcaItemNumber, 16)
+        XCTAssertEqual(content.response, "NO_REPLY")
+
+        let jsonReceipt = #"Command exited with code 0.\n\nCommand output:\n{\"ok\":true,\"result\":{\"eventId\":\"e80\",\"item\":{\"number\":16,\"status\":\"needs_you\",\"title\":\"Project\"}}}"#
+        let previous = try String(contentsOf: fixture.log, encoding: .utf8)
+        let jsonTurn = previous.replacingOccurrences(
+            of: #"Command exited with code 0.\n\nCommand output:\nitem 16 · Needs you · Project"#,
+            with: jsonReceipt
+        )
+        try fixture.write(jsonTurn)
+        let json = await fixture.loader.load(
+            metadata: fixture.metadata(), initialStep: 1, startedAt: .distantPast)
+        XCTAssertEqual(json.orcaItemNumber, 16)
+
+        let current = #"""
+            {"type":"USER_INPUT","step_index":4,"content":"same"}
+            {"type":"PLANNER_RESPONSE","step_index":5,"tool_calls":[{"name":"run_command","args":{"CommandLine":"orca bot item set 16 --status needs-you"}}]}
+            {"type":"GENERIC","source":"MODEL","step_index":6,"content":"Command exited with code 1.\n\nCommand output:\nitem 16 · Needs you · Project"}
+            {"type":"PLANNER_RESPONSE","step_index":7,"content":"Current answer"}
+            """#
+        try fixture.write(previous + current)
+        let failed = await fixture.loader.load(
+            metadata: fixture.metadata(), initialStep: 5, startedAt: .distantPast)
+        XCTAssertNil(failed.orcaItemNumber)
+        XCTAssertEqual(failed.response, "Current answer")
+    }
+
     /// A partial final row is retried; tool-call thinking text is never a final answer.
     func testDelayedFinalRowAndToolStep() async throws {
         let fixture = try Fixture()

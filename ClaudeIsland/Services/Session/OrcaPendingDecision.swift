@@ -21,9 +21,34 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         return Int(prompt[match].dropFirst("[Orca: Item ".count))
     }
 
+    /// Extract the item targeted by a local Orca command that explicitly requests Needs you.
+    static func requestedItem(in command: String) -> Int? {
+        guard
+            command.range(of: #"\s--status\s+needs-you(?=\s|$)"#, options: .regularExpression)
+                != nil,
+            let item = command.range(
+                of: #"\bbot item set [1-9][0-9]*(?=\s|$)"#, options: .regularExpression)
+        else { return nil }
+        return Int(command[item].dropFirst("bot item set ".count))
+    }
+
+    /// Verify the command succeeded and reported the same item as Needs you.
+    static func confirmsItem(_ number: Int, in receipt: String) -> Bool {
+        let prefix = #"(?m)^Command exited with code 0\.\R\s*Command output:\R"#
+        guard let header = receipt.range(of: prefix, options: .regularExpression) else {
+            return false
+        }
+        let output = receipt[header.upperBound...]
+        if output.hasPrefix("item \(number) · Needs you · ") { return true }
+
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: Data(output.utf8)),
+            envelope.ok, let result = envelope.result, result.eventId != nil
+        else { return false }
+        return result.item.number == number && result.item.status == "needs_you"
+    }
+
     /// Queries the installed Orca CLI without changing the item or routing to a paired host.
-    static func resolve(prompt: String?, startedAt: Date, endedAt: Date) async -> Self? {
-        guard let number = itemNumber(in: prompt) else { return nil }
+    static func resolve(itemNumber number: Int, startedAt: Date, endedAt: Date) async -> Self? {
         let output = await Task.detached(priority: .utility) {
             readItem(number)
         }.value
@@ -75,13 +100,15 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
             let result = envelope.result,
             result.item.number == itemNumber,
             result.item.status == "needs_you",
-            let transition = result.events.last(where: { $0.kind == "status" }),
+            let events = result.events,
+            let transition = events.last(where: { $0.kind == "status" }),
             transition.data.to == "needs_you",
             (startedAt...max(startedAt, endedAt)).contains(
                 Date(timeIntervalSince1970: transition.at / 1000))
         else { return nil }
 
-        let questions = result.events
+        let questions =
+            events
             .filter {
                 $0.kind == "commented" && $0.at == transition.at && $0.actor == transition.actor
             }
@@ -96,14 +123,15 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
             number: itemNumber, botName: botName, title: result.item.title, questions: questions)
     }
 
-    /// The fields used from Orca's read-only item command output.
+    /// The shared fields from Orca's item lookup and mutation responses.
     private struct Envelope: Decodable {
         let ok: Bool
         let result: Result?
 
         struct Result: Decodable {
             let item: Item
-            let events: [Event]
+            let events: [Event]?
+            let eventId: String?
         }
     }
 
