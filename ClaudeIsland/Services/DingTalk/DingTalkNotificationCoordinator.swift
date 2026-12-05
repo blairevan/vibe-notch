@@ -168,7 +168,7 @@ final class DingTalkNotificationCoordinator {
                 fh.seekToEndOfFile(); fh.write(d); fh.closeFile()
             }
 
-            if isCompletion && !isSilentOrcaStatusCompletion(session) {
+            if isCompletion && (session.antigravity?.orcaPendingDecision != nil || !isSilentOrcaStatusCompletion(session)) {
                 inFlightCompletions[session.sessionId] = fingerprint
                 Self.logger.info("[DingTalk Debug] SENDING task completed notification for \(session.sessionId.prefix(8), privacy: .public)")
                 messages.append(Delivery(message: taskCompletedMessage(for: session), sessionId: session.sessionId, fingerprint: fingerprint, permissionId: nil, questionId: nil))
@@ -334,6 +334,12 @@ final class DingTalkNotificationCoordinator {
 
     /// Creates a task-completed message containing rich and safe session metadata.
     private func taskCompletedMessage(for session: SessionState) -> DingTalkMessage {
+        if let decision = session.antigravity?.orcaPendingDecision,
+           session.antigravity?.outcome == .completed,
+           nonEmpty(session.conversationInfo.lastErrorMessage) == nil {
+            return orcaPendingDecisionMessage(for: session, decision: decision)
+        }
+
         let rawProject = session.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
         let projectName = (rawProject.isEmpty || rawProject == "/") ? "Default" : safeValue(rawProject, fallback: "Default")
         let subject = extractSubject(from: session)
@@ -370,6 +376,29 @@ final class DingTalkNotificationCoordinator {
             - **时间**：\(timeString)
             """
         )
+    }
+
+    /// Places the pending Orca questions before the truncated conversation result.
+    private func orcaPendingDecisionMessage(for session: SessionState, decision: OrcaPendingDecision) -> DingTalkMessage {
+        let source = safeValue(decision.source, fallback: "Orca")
+        let subject = safeValue(decision.title, fallback: extractSubject(from: session))
+        let questions = decision.questions.map { "- " + safeValue($0, fallback: "") }.joined(separator: "\n")
+        let questionSection = questions.isEmpty ? "" : "\n**待确认**\n\(questions)\n"
+        return DingTalkMessage(title: "Vibe Notch - 待确认", text: """
+            ### ⏳ Vibe Notch - 待确认
+
+            - **来源**：\(source)
+            - **主题**：\(subject)
+            - **状态**：⏳ 待确认
+            \(questionSection)
+            **最新结果**
+            > \(extractResult(from: session))
+
+            **执行详情**
+            - **耗时**：\(formattedDuration(for: session))
+            - **终端**：\(extractTerminalInfo(from: session))
+            - **时间**：\(formattedTime())
+            """)
     }
 
     /// Creates a permission message without including tool input or full paths.
