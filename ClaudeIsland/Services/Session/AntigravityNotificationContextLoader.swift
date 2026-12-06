@@ -8,7 +8,6 @@ nonisolated struct AntigravityNotificationContent: Sendable {
     var response: String?
     var error: String?
     var orcaItemNumber: Int?
-    var orcaMailReplied = false
     var isSubagent = false
 }
 
@@ -73,7 +72,6 @@ actor AntigravityNotificationContextLoader {
                 }
                 result.response = extracted.response
                 result.orcaItemNumber = extracted.orcaItemNumber
-                result.orcaMailReplied = extracted.orcaMailReplied
             }
             if result.response != nil { return result }
             if attempt < 3 {
@@ -164,20 +162,18 @@ actor AntigravityNotificationContextLoader {
     /// Select the final non-tool assistant step and resolved user prompt for this invocation.
     private static func extractTurn(
         in data: Data, prompt: String?, initialStep: Int?, startedAt: Date
-    ) -> (prompt: String?, response: String?, orcaItemNumber: Int?, orcaMailReplied: Bool) {
+    ) -> (prompt: String?, response: String?, orcaItemNumber: Int?) {
         let decoder = JSONDecoder()
         var matchedUser = false
         var resolvedPrompt = prompt
         var answer: String?
         var requestedOrcaItem: Int?
         var confirmedOrcaItem: Int?
-        var requestedOrcaReply = false
-        var confirmedOrcaReply = false
         let rows = data.split(separator: 10)
         for (index, row) in rows.enumerated() {
             guard let step = try? decoder.decode(Step.self, from: Data(row)) else {
                 // An unfinished final row may supersede an earlier visible response.
-                if index == rows.count - 1 { return (resolvedPrompt, nil, nil, false) }
+                if index == rows.count - 1 { return (resolvedPrompt, nil, nil) }
                 continue
             }
             if step.type == "USER_INPUT" {
@@ -193,8 +189,6 @@ actor AntigravityNotificationContextLoader {
                 answer = nil
                 requestedOrcaItem = nil
                 confirmedOrcaItem = nil
-                requestedOrcaReply = false
-                confirmedOrcaReply = false
                 continue
             }
             guard step.type == "PLANNER_RESPONSE" || step.type == "GENERIC" else { continue }
@@ -219,31 +213,21 @@ actor AntigravityNotificationContextLoader {
                     confirmedOrcaItem = item
                     requestedOrcaItem = nil
                 }
-                if requestedOrcaReply, OrcaMailReply.confirmsSend(in: receipt) {
-                    confirmedOrcaReply = true
-                    requestedOrcaReply = false
-                }
                 continue
             }
 
             answer = nil
             requestedOrcaItem = nil
-            requestedOrcaReply = false
             guard matchedUser, isCurrent else { continue }
             let commands = step.toolCalls?.filter { $0.name == "run_command" } ?? []
             if commands.count == 1, let command = commands.first?.args?.commandLine {
                 requestedOrcaItem = OrcaPendingDecision.requestedItem(in: command)
-                requestedOrcaReply = OrcaMailReply.matches(
-                    command: command, prompt: resolvedPrompt)
             }
             if step.toolCalls?.isEmpty != false {
                 answer = nonEmpty(step.content)
             }
         }
-        return (
-            resolvedPrompt, answer, answer == nil ? nil : confirmedOrcaItem,
-            answer != nil && confirmedOrcaReply
-        )
+        return (resolvedPrompt, answer, answer == nil ? nil : confirmedOrcaItem)
     }
 
     /// Return a trimmed string when non-empty, treating whitespace-only text as nil.
