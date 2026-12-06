@@ -153,47 +153,6 @@ final class AntigravityContextLoaderTests: XCTestCase {
         XCTAssertNil(stale.response)
     }
 
-    /// A question reply must match the incoming message ID and have a successful send receipt.
-    func testOrcaMailReplyRequiresMatchingSuccessfulSend() async throws {
-        let fixture = try Fixture()
-        defer { fixture.remove() }
-        var metadata = fixture.metadata()
-        metadata.lastUserInput = nil
-        let turn = #"""
-            {"type":"USER_INPUT","step_index":0,"content":"Question\n[Reply: orca orchestration reply --id msg_abc123 --body \"...\"]"}
-            {"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"name":"run_command","args":{"CommandLine":"orca orchestration reply \\\n --id msg_abc123 --body-file question.md"}}]}
-            {"type":"GENERIC","source":"MODEL","step_index":2,"content":"Command exited with code 0.\n\nCommand output:\nitem 56 · Done · Project\r\nmessageId=msg_def456\r\n"}
-            {"type":"PLANNER_RESPONSE","step_index":3,"content":"NO_REPLY"}
-            """#
-        let multiline = "orca orchestration reply " + "\\" + "\n --id msg_abc123 --body-file question.md"
-        let encodedCommand = String(decoding: try JSONEncoder().encode(multiline), as: UTF8.self)
-        XCTAssertTrue(OrcaMailReply.matches(
-            command: encodedCommand, prompt: "[Reply: orca orchestration reply --id msg_abc123 --body example]"
-        ))
-        for (text, confirmed) in [
-            (turn, true),
-            (turn.replacingOccurrences(
-                of: #"[Reply: orca orchestration reply --id msg_abc123 --body \"...\"]"#,
-                with: "[Agent mail. When you answer agent mail, answer once and only what it asks; use plain sentences.]"
-            ), true),
-            (turn.replacingOccurrences(
-                of: #"[Reply: orca orchestration reply --id msg_abc123 --body \"...\"]"#,
-                with: "A normal user request"
-            ), false),
-            (turn.replacingOccurrences(
-                of: #"item 56 · Done · Project\r\nmessageId=msg_def456\r\n"#,
-                with: #"{\"ok\":true,\"result\":{\"messageId\":\"msg_def456\"}}"#), true),
-            (turn.replacingOccurrences(of: "--id msg_abc123 --body-file", with: "--id msg_678 --body-file"), false),
-            (turn.replacingOccurrences(of: "code 0.", with: "code 1."), false),
-            (turn.replacingOccurrences(of: "messageId=msg_def456", with: "Reply: orca orchestration reply"), false),
-        ] {
-            try fixture.write(text)
-            let result = await fixture.loader.load(metadata: metadata, initialStep: 1, startedAt: .distantPast)
-            XCTAssertEqual(result.orcaMailReplied, confirmed)
-            XCTAssertEqual(result.response, "NO_REPLY")
-        }
-    }
-
     /// Requires a matching successful Orca mutation in the current turn.
     func testPendingOrcaItemUsesCurrentSuccessfulReceipt() async throws {
         let fixture = try Fixture()

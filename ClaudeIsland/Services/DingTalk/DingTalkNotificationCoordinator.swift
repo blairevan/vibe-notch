@@ -168,7 +168,7 @@ final class DingTalkNotificationCoordinator {
                 fh.seekToEndOfFile(); fh.write(d); fh.closeFile()
             }
 
-            if isCompletion && (session.antigravity?.orcaPendingDecision != nil || !isSilentOrcaCompletion(session)) {
+            if isCompletion && shouldNotifyCompletion(session) {
                 inFlightCompletions[session.sessionId] = fingerprint
                 Self.logger.info("[DingTalk Debug] SENDING task completed notification for \(session.sessionId.prefix(8), privacy: .public)")
                 messages.append(Delivery(message: taskCompletedMessage(for: session), sessionId: session.sessionId, fingerprint: fingerprint, permissionId: nil, questionId: nil))
@@ -317,31 +317,24 @@ final class DingTalkNotificationCoordinator {
         return false
     }
 
-    /// Suppress silent Orca status turns and mail with a verified reply.
-    private func isSilentOrcaCompletion(_ session: SessionState) -> Bool {
-        let conversation = session.conversationInfo
-        guard conversation.clientName == "antigravity-cli",
-              session.antigravity?.outcome == .completed,
-              nonEmpty(conversation.lastErrorMessage) == nil,
-              nonEmpty(conversation.lastMessage) == "NO_REPLY",
-              let prompt = nonEmpty(conversation.lastUserMessage) else { return false }
+    /// Suppress ordinary completions whose final response is exactly NO_REPLY.
+    private func shouldNotifyCompletion(_ session: SessionState) -> Bool {
+        session.antigravity?.orcaPendingDecision != nil
+            || hasCompletionError(session)
+            || session.conversationInfo.lastMessageRole != "assistant"
+            || nonEmpty(session.conversationInfo.lastMessage) != "NO_REPLY"
+    }
 
-        if session.antigravity?.orcaMailReplied == true { return true }
-
-        let sessionID = #"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"#
-        let sessionSender = #"orca_session_id:("# + sessionID + #") \(orca_session_id:\1\)"#
-        let itemSender = #"orca:items \(orca:items\)"#
-        let header = #"\A(?:\[orca:[^\]]*\]\s*)*──── from: "#
-        let subject = #" ────\Rsubject: \S"#
-        let statusPattern = header + "(?:" + sessionSender + "|" + itemSender + #") \(status\)"# + subject
-        return prompt.lowercased().range(of: statusPattern, options: .regularExpression) != nil
+    /// Use the same error classification for notification delivery and rendering.
+    private func hasCompletionError(_ session: SessionState) -> Bool {
+        session.antigravity?.outcome == .failed || nonEmpty(session.conversationInfo.lastErrorMessage) != nil
     }
 
     /// Creates a task-completed message containing rich and safe session metadata.
     private func taskCompletedMessage(for session: SessionState) -> DingTalkMessage {
         if let decision = session.antigravity?.orcaPendingDecision,
            session.antigravity?.outcome == .completed,
-           nonEmpty(session.conversationInfo.lastErrorMessage) == nil {
+           !hasCompletionError(session) {
             return orcaPendingDecisionMessage(for: session, decision: decision)
         }
 
@@ -353,7 +346,7 @@ final class DingTalkNotificationCoordinator {
         let duration = formattedDuration(for: session)
         let terminalInfo = extractTerminalInfo(from: session)
         let timeString = formattedTime()
-        let hasError = session.antigravity?.outcome == .failed || !(session.conversationInfo.lastErrorMessage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasError = hasCompletionError(session)
         let title = hasError ? "Vibe Notch - Task Error" : "Vibe Notch - Task Completed"
         let header = hasError ? "### ⚠️ Vibe Notch - 任务异常中断" : "### 🚀 Vibe Notch - 任务已完成"
         let status = hasError ? "❌ 执行中断 (遇到错误)" : "✅ 执行完成"

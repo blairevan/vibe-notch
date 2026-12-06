@@ -5,6 +5,36 @@ import XCTest
 /// Verifies DingTalk notifications derived from unified session snapshots.
 @MainActor
 final class DingTalkNotificationCoordinatorTests: XCTestCase {
+    /// An exact NO_REPLY suppresses ordinary completion but preserves results and errors.
+    func testNoReplyCompletionIsSilentAcrossClients() async {
+        let cases: [(response: String, role: String, error: String?, expectedTitle: String?)] = [
+            (" NO_REPLY\n", "assistant", nil, nil),
+            ("NO_REPLY was recorded", "assistant", nil, "Vibe Notch - Task Completed"),
+            ("NO_REPLY", "assistant", "Command failed", "Vibe Notch - Task Error"),
+            ("NO_REPLY", "user", nil, "Vibe Notch - Task Completed"),
+        ]
+        for client in ["codex", "claude", "dsh"] {
+            for (response, role, error, expectedTitle) in cases {
+                var messages: [DingTalkMessage] = []
+                let coordinator = DingTalkNotificationCoordinator(
+                    credentialStore: TestCredentialStore(), isEnabled: { true },
+                    send: { message, _ in messages.append(message) }
+                )
+                var session = makeSession(phase: .processing)
+                session.conversationInfo.clientName = client
+                await coordinator.processSnapshot([session])
+
+                session.phase = .waitingForInput
+                session.conversationInfo.isTurnCompleted = true
+                session.conversationInfo.lastMessage = response
+                session.conversationInfo.lastMessageRole = role
+                session.conversationInfo.lastErrorMessage = error
+                await coordinator.processSnapshot([session])
+                XCTAssertEqual(messages.map(\.title), expectedTitle.map { [$0] } ?? [], client)
+            }
+        }
+    }
+
     /// Repeated permission snapshots must not restart an exhausted retry budget.
     func testFailedPermissionDoesNotRetryOnEverySnapshot() async {
         var attempts = 0
