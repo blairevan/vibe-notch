@@ -203,6 +203,32 @@ final class AntigravityContextLoaderTests: XCTestCase {
         XCTAssertEqual(failed.response, "Current answer")
     }
 
+    /// Private Orca slots can supply a reply while paths escaping through symlinks cannot.
+    func testReadsPrivateOrcaSlotWithoutFollowingSymlink() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let slot = fixture.root.appendingPathComponent(String(repeating: "a", count: 32))
+        let log = slot.appendingPathComponent("brain/one/.system_generated/logs/transcript.jsonl")
+        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let rows = """
+            {"type":"USER_INPUT","step_index":0,"content":"same"}
+            {"type":"PLANNER_RESPONSE","step_index":1,"content":"ORCA MAIN REPLY"}
+            """
+        try Data(rows.utf8).write(to: log)
+        let loader = AntigravityNotificationContextLoader(roots: [], orcaSessionsRoot: fixture.root, sleep: {})
+        var metadata = fixture.metadata()
+        metadata.transcriptPath = log.path
+        let result = await loader.load(metadata: metadata, initialStep: 1, startedAt: .distantPast)
+        XCTAssertEqual(result.response, "ORCA MAIN REPLY")
+        XCTAssertFalse(result.isSubagent)
+
+        let outside = fixture.root.appendingPathComponent("transcript.jsonl")
+        try FileManager.default.moveItem(at: log, to: outside)
+        try FileManager.default.createSymbolicLink(at: log, withDestinationURL: outside)
+        let rejected = await loader.load(metadata: metadata, initialStep: 1, startedAt: .distantPast)
+        XCTAssertNil(rejected.response)
+    }
+
     /// A partial final row is retried; tool-call thinking text is never a final answer.
     func testDelayedFinalRowAndToolStep() async throws {
         let fixture = try Fixture()
