@@ -48,6 +48,37 @@ class AntigravityBridgeTests(unittest.TestCase):
                 self.assertEqual(event["session_id"], f"{source}:test-conversation")
                 self.assertEqual(event["antigravity"]["terminationReason"], "NO_TOOL_CALL")
 
+    def test_orca_private_session_requires_bound_dispatch_to_mark_worker(self):
+        """Mark only the dispatched native session in its matching Orca slot."""
+        bridge = self.load_bridge()
+        with tempfile.TemporaryDirectory() as home, patch.object(bridge.Path, "home", return_value=Path(home)):
+            orca = Path(home) / "Library/Application Support/orca"
+            orca.mkdir(parents=True)
+            sid = "session-fixture"
+            from hashlib import sha256
+            slot = orca / "agy-sessions" / sha256(sid.encode()).hexdigest()[:32]
+            log = slot / "brain/test-conversation/.system_generated/logs/transcript.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text('{"type":"USER_INPUT","content":"You are a dispatched worker."}\n')
+            payload = self.payload()
+            payload["transcriptPath"] = str(log)
+            with sqlite3.connect(orca / "agent-session-domain.db") as conn:
+                conn.execute("CREATE TABLE agent_session_records(session_id TEXT, adopted_native_id TEXT)")
+                conn.execute("INSERT INTO agent_session_records VALUES (?, ?)", (sid, "test-conversation"))
+            with sqlite3.connect(orca / "orchestration.db") as conn:
+                conn.execute("CREATE TABLE dispatch_contexts(assignee_orca_session_id TEXT)")
+                main = bridge.normalize_event("Stop", payload)
+                self.assertEqual(main["client"], "antigravity-cli")
+                self.assertFalse(main["antigravity"]["isSubagent"])
+                conn.execute("INSERT INTO dispatch_contexts VALUES (?)", (sid,))
+            worker = bridge.normalize_event("Stop", payload)
+            self.assertTrue(worker["antigravity"]["isSubagent"])
+
+            outside = Path(home) / "unrelated"
+            log.rename(outside)
+            log.symlink_to(outside)
+            self.assertEqual(bridge.normalize_event("Stop", payload)["client"], "antigravity-unknown")
+
     def test_ide_shared_data_root_uses_host_ancestry(self):
         """The installed IDE uses the app data root but an IDE-owned agy hub process."""
         bridge = self.load_bridge()

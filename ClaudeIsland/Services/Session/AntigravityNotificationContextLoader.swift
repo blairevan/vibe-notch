@@ -22,17 +22,22 @@ nonisolated struct AntigravityQuestionContext: Sendable {
 actor AntigravityNotificationContextLoader {
     static let shared = AntigravityNotificationContextLoader()
     private let roots: [URL]
+    private let orcaSessionsRoot: URL
     private let sleep: @Sendable () async throws -> Void
 
     /// Accept explicit roots and a retry clock for isolated filesystem tests.
     init(
         roots: [URL]? = nil,
+        orcaSessionsRoot: URL? = nil,
         sleep: @escaping @Sendable () async throws -> Void = {
             try await Task.sleep(nanoseconds: 200_000_000)
         }
     ) {
-        let gemini = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-            ".gemini")
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let gemini = home.appendingPathComponent(".gemini")
+        self.orcaSessionsRoot =
+            orcaSessionsRoot
+            ?? home.appendingPathComponent("Library/Application Support/orca/agy-sessions")
         self.roots =
             roots
             ?? ["antigravity", "antigravity-cli", "antigravity-ide"].map {
@@ -108,8 +113,25 @@ actor AntigravityNotificationContextLoader {
             !metadata.conversationId.isEmpty, !metadata.conversationId.contains("/"),
             metadata.conversationId != ".", metadata.conversationId != ".."
         else { return nil }
-        let file = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath()
+        let requested = URL(fileURLWithPath: path).standardizedFileURL
+        let file = requested.resolvingSymlinksInPath()
         guard ["transcript.jsonl", "transcript_full.jsonl"].contains(file.lastPathComponent) else {
+            return nil
+        }
+        let base = orcaSessionsRoot.standardizedFileURL
+        let canonicalBase = base.resolvingSymlinksInPath()
+        let pathParts = requested.pathComponents
+        if pathParts.starts(with: base.pathComponents),
+            pathParts.count == base.pathComponents.count + 6
+        {
+            let slotName = pathParts[base.pathComponents.count]
+            if slotName.range(of: #"\A[0-9a-f]{32}\z"#, options: .regularExpression) != nil {
+                let slot = canonicalBase.appendingPathComponent(slotName)
+                let expected = slot.appendingPathComponent(
+                    "brain/\(metadata.conversationId)/.system_generated/logs/\(requested.lastPathComponent)"
+                )
+                if file.path == expected.path { return (file, slot) }
+            }
             return nil
         }
         for root in roots {

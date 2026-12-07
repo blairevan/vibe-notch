@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -124,6 +125,53 @@ def _is_subagent_in_transcript(data_root, conversation_id, transcript_path):
         return False
 
 
+def _orca_private_root(path, conversation_id):
+    """Recognize only a conversation inside the current user's Orca agy slots."""
+    base = Path.home() / "Library/Application Support/orca/agy-sessions"
+    candidate = Path(path)
+    try:
+        parts = candidate.relative_to(base).parts
+        slot = parts[0]
+        if (
+            len(parts) < 3 or parts[1:3] != ("brain", conversation_id)
+            or len(slot) != 32 or any(c not in "0123456789abcdef" for c in slot)
+            or candidate.resolve() != base.resolve().joinpath(*parts)
+            or ".." in parts
+        ):
+            return None
+        return base / slot
+    except (IndexError, OSError, RuntimeError, ValueError):
+        return None
+
+
+def _is_orca_dispatched_worker(slot, conversation_id):
+    """Join native identity to an Orca dispatch, binding the Orca ID to its slot hash."""
+    orca = slot.parent.parent
+    try:
+        records = orca / "agent-session-domain.db"
+        dispatches = orca / "orchestration.db"
+        if any(p.is_symlink() or not p.is_file() for p in (records, dispatches)):
+            return False
+        with closing(sqlite3.connect(records.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as conn:
+            sessions = conn.execute(
+                "SELECT session_id FROM agent_session_records WHERE adopted_native_id = ?",
+                (conversation_id,),
+            ).fetchall()
+        session = next(
+            (sid for (sid,) in sessions if sha256(sid.encode()).hexdigest()[:32] == slot.name),
+            None,
+        )
+        if session is None:
+            return False
+        with closing(sqlite3.connect(dispatches.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as conn:
+            return conn.execute(
+                "SELECT 1 FROM dispatch_contexts WHERE assignee_orca_session_id = ? LIMIT 1",
+                (session,),
+            ).fetchone() is not None
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
 def normalize_event(event_name, payload):
     """Translate lifecycle fields and the context needed for a current-turn notification."""
     if event_name not in EVENTS or not isinstance(payload, dict):
@@ -140,10 +188,15 @@ def normalize_event(event_name, payload):
             return None
     source = "antigravity-unknown"
     data_root = None
+    orca_root = None
     for field in ("transcriptPath", "artifactDirectoryPath"):
         path = payload.get(field)
         if not isinstance(path, str):
             continue
+        orca_root = _orca_private_root(path, conversation)
+        if orca_root is not None:
+            source, data_root = "antigravity-cli", orca_root
+            break
         parts = Path(path).parts
         # Match a data-root component, never an arbitrary substring in a project name.
         for index, part in enumerate(parts[:-1]):
@@ -157,6 +210,7 @@ def normalize_event(event_name, payload):
     is_subagent = (
         payload.get("isSubagent") is True
         or bool(_non_empty_str(payload.get("parentConversationId"), 200))
+        or (orca_root is not None and _is_orca_dispatched_worker(orca_root, conversation))
         or _is_subagent_in_db(data_root, conversation)
         or _is_subagent_in_transcript(data_root, conversation, payload.get("transcriptPath"))
     )
