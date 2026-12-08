@@ -21,10 +21,12 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         return Int(prompt[match].dropFirst("[Orca: Item ".count))
     }
 
-    /// Extract the item targeted by a local Orca command that explicitly requests Needs you.
-    static func requestedItem(in command: String) -> Int? {
+    /// Extract the item targeted by a local Orca command requesting a supported status.
+    static func requestedItem(in command: String, waiting: Bool = false) -> Int? {
+        let status = waiting ? "waiting" : "needs-you"
         guard
-            command.range(of: #"\s--status\s+needs-you(?=\s|$)"#, options: .regularExpression)
+            command.range(
+                of: #"\s--status\s+"# + status + #"(?=\s|$)"#, options: .regularExpression)
                 != nil,
             let item = command.range(
                 of: #"\bbot item set [1-9][0-9]*(?=\s|$)"#, options: .regularExpression)
@@ -32,14 +34,15 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         return Int(command[item].dropFirst("bot item set ".count))
     }
 
-    /// Verify the command succeeded and reported the same item as Needs you.
-    static func confirmsItem(_ number: Int, in receipt: String) -> Bool {
+    /// Verify the command succeeded and reported the intended item and status.
+    static func confirmsItem(_ number: Int, in receipt: String, waiting: Bool = false) -> Bool {
         let prefix = #"(?m)^Command exited with code 0\.\R\s*Command output:\R"#
         guard let header = receipt.range(of: prefix, options: .regularExpression) else {
             return false
         }
         let output = receipt[header.upperBound...]
-        let itemLine = "item \(number) · Needs you · "
+        let statusLabel = waiting ? "Waiting" : "Needs you"
+        let itemLine = "item \(number) · \(statusLabel) · "
         if output.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix(itemLine) }) {
             return true
         }
@@ -47,7 +50,23 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: Data(output.utf8)),
             envelope.ok, let result = envelope.result, result.eventId != nil
         else { return false }
-        return result.item.number == number && result.item.status == "needs_you"
+        return result.item.number == number
+            && result.item.status == (waiting ? "waiting" : "needs_you")
+    }
+
+    /// Check the live item and require its current waiting note to have been set in this turn.
+    static func confirmsLiveWait(itemNumber: Int, startedAt: Date, endedAt: Date) async -> Bool {
+        await Task.detached(priority: .utility) {
+            guard let output = readItem(itemNumber, after: nil),
+                let envelope = try? JSONDecoder().decode(Envelope.self, from: Data(output.utf8)),
+                envelope.ok, let item = envelope.result?.item,
+                item.number == itemNumber, item.status == "waiting",
+                let wait = item.wait,
+                !wait.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            else { return false }
+            return (startedAt...max(startedAt, endedAt)).contains(
+                Date(timeIntervalSince1970: wait.at / 1000))
+        }.value
     }
 
     /// Queries the installed Orca CLI without changing the item or routing to a paired host.
@@ -189,6 +208,12 @@ nonisolated struct OrcaPendingDecision: Equatable, Sendable {
         let owner: Owner?
         let lastEventId: String?
         let question: Question?
+        let wait: Wait?
+
+        struct Wait: Decodable {
+            let text: String
+            let at: Double
+        }
 
         struct Question: Decodable {
             let eventId: String?

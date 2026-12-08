@@ -229,6 +229,32 @@ final class AntigravityContextLoaderTests: XCTestCase {
         XCTAssertNil(rejected.response)
     }
 
+    /// A waiting handoff requires both successful receipts from the same turn.
+    func testOrcaWaitingHandoffRequiresWaitingAndReplyReceipts() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        var metadata = fixture.metadata()
+        metadata.lastUserInput = nil
+        let turn = #"""
+            {"type":"USER_INPUT","step_index":0,"content":"[Reply: orca orchestration reply --id msg_123abc --body ...]"}
+            {"type":"PLANNER_RESPONSE","step_index":1,"tool_calls":[{"name":"run_command","args":{"CommandLine":"orca bot item set 124 --status waiting --note 'Wait for reviewer'"}}]}
+            {"type":"GENERIC","source":"MODEL","step_index":2,"content":"Command exited with code 0.\n\nCommand output:\nitem 124 · Planned · QA\r\nitem 124 · Waiting · QA"}
+            {"type":"PLANNER_RESPONSE","step_index":3,"tool_calls":[{"name":"run_command","args":{"CommandLine":"orca orchestration reply --id msg_123abc --body-file verdict.md"}}]}
+            {"type":"GENERIC","source":"MODEL","step_index":4,"content":"Command exited with code 0.\n\nCommand output:\nmessageId=msg_321def"}
+            {"type":"PLANNER_RESPONSE","step_index":5,"content":"QA FAIL. Waiting for fixes."}
+            """#
+        for (input, waitingItem) in [
+            (turn, 124),
+            (turn.replacingOccurrences(of: "item 124 · Waiting", with: "item 125 · Waiting"), nil),
+            (turn.replacingOccurrences(of: "messageId=msg_321def", with: "Reply not sent"), nil),
+            (turn.replacingOccurrences(of: "reply --id msg_123abc --body-file", with: "reply --id msg_999 --body-file"), nil),
+        ] as [(String, Int?)] {
+            try fixture.write(input)
+            let result = await fixture.loader.load(metadata: metadata, initialStep: 1, startedAt: .distantPast)
+            XCTAssertEqual(result.orcaWaitingHandoffItem, waitingItem)
+        }
+    }
+
     /// A partial final row is retried; tool-call thinking text is never a final answer.
     func testDelayedFinalRowAndToolStep() async throws {
         let fixture = try Fixture()
