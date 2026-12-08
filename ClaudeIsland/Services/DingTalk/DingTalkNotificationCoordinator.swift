@@ -317,12 +317,13 @@ final class DingTalkNotificationCoordinator {
         return false
     }
 
-    /// Suppress ordinary completions whose final response is exactly NO_REPLY.
+    /// Keep decisions and errors ahead of quiet responses and verified Orca handoffs.
     private func shouldNotifyCompletion(_ session: SessionState) -> Bool {
         session.antigravity?.orcaPendingDecision != nil
             || hasCompletionError(session)
-            || session.conversationInfo.lastMessageRole != "assistant"
-            || nonEmpty(session.conversationInfo.lastMessage) != "NO_REPLY"
+            || (session.antigravity?.orcaWaitingHandoff != true
+                && (session.conversationInfo.lastMessageRole != "assistant"
+                    || nonEmpty(session.conversationInfo.lastMessage) != "NO_REPLY"))
     }
 
     /// Use the same error classification for notification delivery and rendering.

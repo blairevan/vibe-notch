@@ -325,6 +325,16 @@ actor SessionStore {
         } else {
             pendingDecision = nil
         }
+        let waitingHandoff: Bool
+        if source == .cli, state.outcome == .completed, !content.isSubagent,
+           pendingDecision == nil, content.orcaItemNumber == nil,
+           let number = content.orcaWaitingHandoffItem, let startedAt = session.turnStartTime {
+            waitingHandoff = await OrcaPendingDecision.confirmsLiveWait(
+                itemNumber: number, startedAt: startedAt, endedAt: session.lastActivity
+            )
+        } else {
+            waitingHandoff = false
+        }
         // Another turn or archival may have occurred while the file was being written.
         guard var current = sessions[event.sessionId], current.antigravity?.completionID == state.completionID,
             current.antigravity?.generation == state.generation, current.antigravity?.isActive == false else { return }
@@ -349,6 +359,7 @@ actor SessionStore {
         current.conversationInfo.lastMessageRole = content.response == nil ? nil : "assistant"
         current.conversationInfo.lastErrorMessage = state.outcome == .failed ? (Self.nonEmpty(content.error) ?? "执行异常中断（未提供错误详情）") : nil
         current.antigravity?.orcaPendingDecision = pendingDecision
+        current.antigravity?.orcaWaitingHandoff = waitingHandoff
         current.antigravity?.isLoadingNotification = false
         current.phase = .waitingForInput
         sessions[event.sessionId] = current

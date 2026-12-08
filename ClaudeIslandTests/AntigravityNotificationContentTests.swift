@@ -154,6 +154,36 @@ final class AntigravityNotificationContentTests: XCTestCase {
         }
     }
 
+    /// Waiting handoffs are quiet unless the turn also needs owner input or reports an error.
+    func testVerifiedWaitingHandoffPreservesPendingAndErrorNotifications() async {
+        for (pending, failed, expected) in [
+            (false, false, nil), (true, false, "Vibe Notch - 待确认"),
+            (false, true, "Vibe Notch - Task Error"),
+        ] as [(Bool, Bool, String?)] {
+            var messages: [DingTalkMessage] = []
+            let coordinator = DingTalkNotificationCoordinator(
+                credentialStore: ContentTestCredentials(), isEnabled: { true },
+                send: { message, _ in messages.append(message) }
+            )
+            var state = AntigravitySession(conversationId: "waiting")
+            var session = SessionState(sessionId: "antigravity-cli:waiting", cwd: "/workspace/qa", phase: .processing)
+            session.antigravity = state
+            await coordinator.processSnapshot([session])
+
+            state.completionID = "completed"
+            state.outcome = failed ? .failed : .completed
+            state.orcaWaitingHandoff = true
+            if pending {
+                state.orcaPendingDecision = OrcaPendingDecision(number: 124, botName: nil, title: "QA", questions: ["Proceed?"])
+            }
+            session.phase = .waitingForInput
+            session.antigravity = state
+            session.conversationInfo = ConversationInfo(lastMessage: "QA FAIL", lastMessageRole: "assistant")
+            await coordinator.processSnapshot([session])
+            XCTAssertEqual(messages.map(\.title), expected.map { [$0] } ?? [])
+        }
+    }
+
     /// Pending decisions use Orca's current status, actor and structured questions.
     func testOrcaDecisionRequiresCurrentNeedsYouTransition() throws {
         let json = """
